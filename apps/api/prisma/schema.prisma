@@ -1,0 +1,223 @@
+// CoverPin License Management - data model
+//
+// Key design decisions (see docs/architecture.md for detail):
+//  * Master data (City, Permit) is normalised; rules reference it by FK.
+//  * PermitRule rows are immutable *versions*. Changing a rule = inserting a new
+//    version and deactivating the previous one. ProjectPermit points at the exact
+//    rule version it was generated from AND snapshots lead time + prerequisites,
+//    so historical projects never change silently when rules evolve.
+//  * cityId = NULL on a PermitRule means "shared" (applies to every city). A
+//    city-specific rule for the same permit overrides the shared rule.
+//  * Prerequisites are modelled per rule version (PermitDependency), so a city
+//    can have a different dependency chain for the same permit.
+//  * Date-only business fields use @db.Date (calendar dates, no time zone) to
+//    avoid off-by-one errors.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PermitStatus {
+  NOT_STARTED
+  FILED
+  APPROVED
+  REJECTED
+}
+
+enum PermitCategory {
+  FOOD_SAFETY
+  FIRE_SAFETY
+  MUNICIPAL
+  LABOUR
+  BUILDING
+  ADVERTISING
+  TAXATION
+  EXCISE
+  HEALTH
+  ENVIRONMENT
+}
+
+enum UserRole {
+  ADMIN
+  COMPLIANCE_OFFICER
+  OPERATIONS_MANAGER
+  VIEWER
+}
+
+/// Portal user. Passwords are stored only as salted scrypt hashes.
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique /// stored lower-case
+  fullName     String    @map("full_name")
+  passwordHash String    @map("password_hash")
+  role         UserRole
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  createdProjects StoreProject[]        @relation("ProjectCreatedBy")
+  statusChanges   PermitStatusHistory[] @relation("StatusChangedBy")
+
+  @@map("users")
+}
+
+model City {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  code      String   @unique // stable business key, e.g. "DELHI"
+  state     String
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  rules    PermitRule[]
+  projects StoreProject[]
+
+  @@map("cities")
+}
+
+model Permit {
+  id               String         @id @default(uuid()) @db.Uuid
+  name             String
+  code             String         @unique // stable business key, e.g. "FIRE_NOC"
+  description      String?
+  issuingAuthority String         @map("issuing_authority")
+  category         PermitCategory
+  isActive         Boolean        @default(true) @map("is_active")
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  rules          PermitRule[]
+  requiredBy     PermitDependency[] @relation("PrerequisitePermit")
+  projectPermits ProjectPermit[]
+
+  @@index([category])
+  @@map("permits")
+}
+
+model PermitRule {
+  id               String   @id @default(uuid()) @db.Uuid
+  permitId         String   @map("permit_id") @db.Uuid
+  /// NULL = shared rule that applies to every city
+  cityId           String?  @map("city_id") @db.Uuid
+  /// Declarative condition tree (all/any/not + field/operator/value). `{}` = always applies.
+  conditions       Json     @default("{}")
+  leadTimeDays     Int      @map("lead_time_days")
+  /// Optional city-level override of Permit.issuingAuthority (e.g. MCD vs BMC)
+  issuingAuthority String?  @map("issuing_authority")
+  isActive         Boolean  @default(true) @map("is_active")
+  ruleVersion      Int      @default(1) @map("rule_version")
+  /// Optional human-readable explanation shown in the UI / API
+  rationale        String?
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  permit         Permit             @relation(fields: [permitId], references: [id], onDelete: Restrict)
+  city           City?              @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  prerequisites  PermitDependency[]
+  projectPermits ProjectPermit[]
+
+  // Partial unique indexes enforcing "one active rule per (permit, city scope)" and
+  // "unique version per (permit, city scope)" are created in raw SQL in the
+  // migration because Prisma cannot express COALESCE/partial indexes.
+  @@index([cityId, isActive])
+  @@index([permitId])
+  @@map("permit_rules")
+}
+
+model PermitDependency {
+  id                   String   @id @default(uuid()) @db.Uuid
+  permitRuleId         String   @map("permit_rule_id") @db.Uuid
+  /// FK to the prerequisite Permit (referential integrity instead of a free-text code)
+  prerequisitePermitId String   @map("prerequisite_permit_id") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  permitRule         PermitRule @relation(fields: [permitRuleId], references: [id], onDelete: Cascade)
+  prerequisitePermit Permit     @relation("PrerequisitePermit", fields: [prerequisitePermitId], references: [id], onDelete: Restrict)
+
+  @@unique([permitRuleId, prerequisitePermitId])
+  @@index([prerequisitePermitId])
+  @@map("permit_dependencies")
+}
+
+model StoreProject {
+  id                 String    @id @default(uuid()) @db.Uuid
+  projectName        String    @map("project_name")
+  cityId             String    @map("city_id") @db.Uuid
+  areaSqFt           Int       @map("area_sq_ft")
+  seatingCapacity    Int       @map("seating_capacity")
+  servesFood         Boolean   @map("serves_food")
+  servesAlcohol      Boolean   @map("serves_alcohol")
+  hasSignage         Boolean   @map("has_signage")
+  /// Date from which permit work can begin (scheduling anchor)
+  projectStartDate   DateTime  @map("project_start_date") @db.Date
+  /// Optional business target; compared against the calculated estimate
+  plannedOpeningDate DateTime? @map("planned_opening_date") @db.Date
+  createdById        String?   @map("created_by_id") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  city      City            @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  createdBy User?           @relation("ProjectCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  permits   ProjectPermit[]
+
+  @@index([cityId])
+  @@index([createdAt])
+  @@map("store_projects")
+}
+
+model ProjectPermit {
+  id                      String       @id @default(uuid()) @db.Uuid
+  projectId               String       @map("project_id") @db.Uuid
+  permitId                String       @map("permit_id") @db.Uuid
+  /// Exact rule version that generated this checklist item
+  permitRuleId            String       @map("permit_rule_id") @db.Uuid
+  status                  PermitStatus @default(NOT_STARTED)
+  filedAt                 DateTime?    @map("filed_at") @db.Date
+  approvedAt              DateTime?    @map("approved_at") @db.Date
+  /// Persisted snapshot of the scheduler output at the last checklist change
+  estimatedCompletionDate DateTime?    @map("estimated_completion_date") @db.Date
+  notes                   String?
+
+  // ---- rule snapshot (immutable once generated) ----
+  issuingAuthority  String   @map("issuing_authority")
+  leadTimeDays      Int      @map("lead_time_days")
+  ruleVersion       Int      @map("rule_version")
+  prerequisiteCodes String[] @map("prerequisite_codes")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  project    StoreProject          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  permit     Permit                @relation(fields: [permitId], references: [id], onDelete: Restrict)
+  permitRule PermitRule            @relation(fields: [permitRuleId], references: [id], onDelete: Restrict)
+  history    PermitStatusHistory[]
+
+  @@unique([projectId, permitId])
+  @@index([projectId, status])
+  @@index([permitRuleId])
+  @@map("project_permits")
+}
+
+model PermitStatusHistory {
+  id              String        @id @default(uuid()) @db.Uuid
+  projectPermitId String        @map("project_permit_id") @db.Uuid
+  previousStatus  PermitStatus? @map("previous_status")
+  newStatus       PermitStatus  @map("new_status")
+  remarks         String?
+  changedAt       DateTime      @default(now()) @map("changed_at") @db.Timestamptz(3)
+  /// NULL for system-generated entries (checklist generation)
+  changedById     String?       @map("changed_by_id") @db.Uuid
+
+  projectPermit ProjectPermit @relation(fields: [projectPermitId], references: [id], onDelete: Cascade)
+  changedBy     User?         @relation("StatusChangedBy", fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([projectPermitId, changedAt])
+  @@map("permit_status_history")
+}

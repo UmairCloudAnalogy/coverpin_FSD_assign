@@ -1,0 +1,40 @@
+{
+  "name": "coverpin-license-management",
+  "private": true,
+  "version": "1.0.0",
+  "description": "CoverPin License Management Portal - permit rules engine, dependency-aware scheduling and tracking for new store openings",
+  "packageManager": "pnpm@10.13.1",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "postinstall": "pnpm build:shared && pnpm --filter @coverpin/api prisma:generate",
+    "build:shared": "pnpm --filter @coverpin/shared build",
+    "build": "pnpm build:shared && pnpm --filter @coverpin/api build && pnpm --filter @coverpin/web build",
+    "dev:api": "pnpm --filter @coverpin/api dev",
+    "dev:web": "pnpm --filter @coverpin/web dev",
+    "db:migrate": "pnpm --filter @coverpin/api prisma:migrate",
+    "db:deploy": "pnpm --filter @coverpin/api prisma:deploy",
+    "db:seed": "pnpm --filter @coverpin/api prisma:seed",
+    "db:reset": "pnpm --filter @coverpin/api prisma:reset",
+    "test": "pnpm build:shared && pnpm --filter @coverpin/api test && pnpm --filter @coverpin/web test",
+    "test:api": "pnpm --filter @coverpin/api test",
+    "test:e2e": "pnpm --filter @coverpin/api test:e2e",
+    "test:web": "pnpm --filter @coverpin/web test",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "format": "prettier --write \"**/*.{ts,tsx,js,json,md}\""
+  },
+  "devDependencies": {
+    "prettier": "^3.3.3",
+    "typescript": "^5.5.4"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@nestjs/core",
+      "@prisma/client",
+      "@prisma/engines",
+      "prisma"
+    ]
+  }
+}

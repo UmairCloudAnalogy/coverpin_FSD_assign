@@ -1,0 +1,21 @@
+# Optional: local PostgreSQL for development if you do not have one installed.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: coverpin-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: coverpin
+      POSTGRES_PASSWORD: coverpin
+      POSTGRES_DB: coverpin
+    ports:
+      - "5432:5432"
+    volumes:
+      - coverpin-pgdata:/var/lib/postgresql/data
+      - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coverpin"]
+      interval: 5s
+      retries: 10
+volumes:
+  coverpin-pgdata:
